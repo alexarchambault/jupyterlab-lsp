@@ -345,7 +345,10 @@ export class SettingsSchemaManager {
         continue;
       }
 
-      const configSchema = serverSpec.config_schema;
+      // typed with `unknown` values by recent versions of @jupyterlab/lsp
+      const configSchema = serverSpec.config_schema as
+        | Record<string, any>
+        | undefined;
       if (!configSchema) {
         console.warn(
           `No config schema - skipping transformation for ${serverKey}`
@@ -383,9 +386,10 @@ export class SettingsSchemaManager {
         }
         if (value.$ref.startsWith('#/definitions/')) {
           const definitionID = value['$ref'].substring(14);
-          const definition = configSchema.definitions[definitionID];
+          const definition = configSchema.definitions?.[definitionID];
           if (definition == null) {
             console.warn('Definition not found');
+            continue;
           }
           for (let [defKey, defValue] of Object.entries(definition)) {
             configSchema.properties[key][defKey] = defValue;
@@ -470,12 +474,15 @@ export class SettingsSchemaManager {
     const partiallyUncollapsed = JSONExt.deepCopy(options.dottedSettings);
 
     for (let [serverKey, serverSpec] of specs.entries()) {
-      const configSchema = serverSpec.config_schema;
+      // typed with `unknown` values by recent versions of @jupyterlab/lsp
+      const configSchema = serverSpec.config_schema as
+        | Record<string, any>
+        | undefined;
       if (!partiallyUncollapsed.hasOwnProperty(serverKey)) {
         continue;
       }
       const settings = partiallyUncollapsed[serverKey].serverSettings;
-      if (!configSchema || !settings) {
+      if (!configSchema?.properties || !settings) {
         continue;
       }
       const expanded = expandDottedPaths(settings);
