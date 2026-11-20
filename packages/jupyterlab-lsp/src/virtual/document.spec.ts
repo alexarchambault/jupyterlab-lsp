@@ -126,6 +126,78 @@ describe('VirtualDocument', () => {
     });
   });
 
+  describe('#appendCodeBlock', () => {
+    function appendWithHeader(
+      value: string,
+      ceEditor: Document.IEditor,
+      headerLine: (lineCount: number) => string
+    ) {
+      // cell headers are only in recent versions of @jupyterlab/lsp
+      document.appendCodeBlock({
+        value,
+        ceEditor,
+        type: 'code',
+        headerLine
+      } as Document.ICodeBlockOptions);
+    }
+
+    it('puts cell headers before cells, mapped to no editor line', () => {
+      const ceEditor1 = {} as Document.IEditor;
+      const ceEditor2 = {} as Document.IEditor;
+      const headerLine1 = jest.fn((lineCount: number) => `# 1 (${lineCount})`);
+      const headerLine2 = jest.fn((lineCount: number) => `# 2 (${lineCount})`);
+      appendWithHeader('a = 1\nb = 2\nc = 3', ceEditor1, headerLine1);
+      appendWithHeader('d = 4', ceEditor2, headerLine2);
+      expect(headerLine1).toHaveBeenCalledWith(3);
+      expect(headerLine2).toHaveBeenCalledWith(1);
+
+      const virtualLines = document.value.split('\n');
+      const lineOf = (text: string) => virtualLines.indexOf(text);
+      expect(lineOf('# 1 (3)')).toEqual(0);
+      expect(lineOf('a = 1')).toEqual(1);
+      expect(lineOf('# 2 (1)')).toBeGreaterThan(lineOf('c = 3'));
+      expect(lineOf('d = 4')).toEqual(lineOf('# 2 (1)') + 1);
+
+      for (const [header, editor] of [
+        ['# 1 (3)', ceEditor1],
+        ['# 2 (1)', ceEditor2]
+      ] as const) {
+        const line = lineOf(header);
+        const virtualLine = (document as any).virtualLines.get(line);
+        expect(virtualLine.sourceLine).toBeNull();
+        expect(virtualLine.skipInspect).toEqual([document.idPath]);
+        expect(virtualLine.editor).toBe(editor);
+        expect(
+          document.transformVirtualToEditor({ line, ch: 0 } as IVirtualPosition)
+        ).toBeNull();
+      }
+
+      for (const [text, editorLine] of [
+        ['a = 1', 0],
+        ['c = 3', 2],
+        ['d = 4', 0]
+      ] as const) {
+        const editorPosition = document.transformVirtualToEditor({
+          line: lineOf(text),
+          ch: 2
+        } as IVirtualPosition)!;
+        expect(editorPosition.line).toEqual(editorLine);
+        expect(editorPosition.ch).toEqual(2);
+      }
+    });
+
+    it('replaces new lines in cell headers by spaces', () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      appendWithHeader('a = 1', {} as Document.IEditor, () => 'x\r\ny\nz\rt');
+      expect(document.value.split('\n').slice(0, 2)).toEqual([
+        'x y z t',
+        'a = 1'
+      ]);
+      expect(warn).toHaveBeenCalled();
+      warn.mockRestore();
+    });
+  });
+
   describe('#transformVirtualToEditor', () => {
     it('transforms positions for the top level document', () => {
       initDocumentWithPythonAndR();

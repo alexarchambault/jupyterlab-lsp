@@ -98,6 +98,25 @@ export class VirtualDocument extends VirtualDocumentBase {
       editorShift
     );
 
+    // header line put before the block (for kernels asking for cell headers),
+    // not mapped to any editor line; only in recent versions of @jupyterlab/lsp
+    const { headerLine } = block as {
+      headerLine?: (lineCount: number) => string;
+    };
+    let header = headerLine?.(lines.length);
+    if (header !== undefined) {
+      if (/[\r\n]/.test(header)) {
+        console.warn('Ignoring new lines in code block header', header);
+        header = header.replace(/\r?\n|\r/g, ' ');
+      }
+      this.virtualLines.set(this.lastVirtualLine, {
+        skipInspect: [this.idPath],
+        editor: ceEditor,
+        sourceLine: null
+      });
+      this.lastVirtualLine += 1;
+    }
+
     for (let i = 0; i < lines.length; i++) {
       this.virtualLines.set(this.lastVirtualLine + i, {
         skipInspect: skipInspect[i],
@@ -126,7 +145,9 @@ export class VirtualDocument extends VirtualDocumentBase {
     // one empty line is necessary to separate code blocks, next 'n' lines are to silence linters;
     // the final cell does not get the additional lines (thanks to the use of join, see below)
 
-    this.lineBlocks.push(lines.join('\n') + '\n');
+    this.lineBlocks.push(
+      (header === undefined ? '' : header + '\n') + lines.join('\n') + '\n'
+    );
 
     // adding the virtual lines for the blank lines
     for (let i = 0; i < this.blankLinesBetweenCells; i++) {
