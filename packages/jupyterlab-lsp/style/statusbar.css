@@ -102,6 +102,20 @@ h5 {
   top: 3px;
 }
 
+/*
+ * aligned with the documents of the server, wrapped to the width of the
+ * popover rather than widening it with long messages
+ */
+.lsp-server-progress {
+  box-sizing: border-box;
+  width: 0;
+  min-width: 100%;
+  padding-left: 45px;
+  overflow-wrap: anywhere;
+  color: var(--jp-ui-font-color2);
+  font-size: var(--jp-ui-font-size0);
+}
+
 .lsp-collapsible-list h4 {
   cursor: pointer;
 }
@@ -138,6 +152,11 @@ h5 {
 
 .lsp-status-message {
   user-select: none;
+  /* cut long titles of work in progress, shown in full on hover */
+  display: block;
+  max-width: 20em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 body[data-jp-theme-light='false'] .lsp-status-icon.ready svg g {

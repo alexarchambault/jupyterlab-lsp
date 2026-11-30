@@ -20,6 +20,7 @@ import { IToolbarWidgetRegistry } from '@jupyterlab/apputils';
 import { ILoggerRegistry } from '@jupyterlab/logconsole';
 import {
   ILSPDocumentConnectionManager,
+  ILSPFeatureManager,
   DocumentConnectionManager,
   ILanguageServerManager
 } from '@jupyterlab/lsp';
@@ -59,6 +60,7 @@ import {
 } from './tokens';
 import { DEFAULT_TRANSCLUSIONS } from './transclusions/defaults';
 import { LOG_CONSOLE } from './virtual/console';
+import { isWorkDoneProgressSupported } from './workDoneProgress';
 
 const PLUGIN_ID = PLUGIN_ID_BASE + ':plugin';
 
@@ -294,6 +296,28 @@ const DEFAULT_FEATURES: JupyterFrontEndPlugin<any>[] = [
   SYNTAX_HIGHLIGHTING_PLUGIN,
   SYMBOL_PLUGIN
 ];
+/**
+ * Lets language servers report the progress of their work, which the status
+ * item shows.
+ */
+const WORK_DONE_PROGRESS_PLUGIN: JupyterFrontEndPlugin<void> = {
+  id: PLUGIN_ID_BASE + ':work-done-progress',
+  description: 'Show the progress language servers report.',
+  requires: [ILSPFeatureManager],
+  activate: (app: JupyterFrontEnd, featureManager: ILSPFeatureManager) => {
+    // former versions of @jupyterlab/lsp refuse the progress tokens servers
+    // create, which only makes their requests fail
+    if (!isWorkDoneProgressSupported()) {
+      return;
+    }
+    featureManager.register({
+      id: PLUGIN_ID_BASE + ':work-done-progress',
+      capabilities: { window: { workDoneProgress: true } }
+    });
+  },
+  autoStart: true
+};
+
 const plugins: JupyterFrontEndPlugin<any>[] = [
   LOG_CONSOLE,
   COMPLETION_THEME_MANAGER,
@@ -302,6 +326,7 @@ const plugins: JupyterFrontEndPlugin<any>[] = [
   CODE_OVERRIDES_MANAGER,
   NOTEBOOK_ADAPTER_PLUGIN,
   FILEEDITOR_ADAPTER_PLUGIN,
+  WORK_DONE_PROGRESS_PLUGIN,
   plugin,
   ...DEFAULT_TRANSCLUSIONS,
   ...DEFAULT_FEATURES,

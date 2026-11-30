@@ -35,6 +35,11 @@ import '../../style/statusbar.css';
 import * as SCHEMA from '../_schema';
 import { SERVER_EXTENSION_404 } from '../errors';
 import { TSessionMap, TLanguageServerId, TSpecsMap } from '../tokens';
+import {
+  IWorkDoneProgress,
+  workDoneProgress,
+  workDoneProgressChanged
+} from '../workDoneProgress';
 
 import { codeCheckIcon, codeClockIcon, codeWarningIcon } from './icons';
 import { DocumentLocator, ServerLinksList } from './utils';
@@ -277,6 +282,8 @@ class LSPPopup extends VDomRenderer<LSPStatus.Model> {
     ] of this.model.documentsByServer.entries()) {
       key += 1;
       let documentsHtml = new Array<any>();
+      // the progress is that of the server, whichever document it is for
+      const connections = new Set<ILSPConnection>();
       for (let [language, documents] of documentsByLanguage) {
         // TODO: stop button
         // TODO: add a config buttons next to the language header
@@ -292,6 +299,10 @@ class LSPPopup extends VDomRenderer<LSPStatus.Model> {
             status = 'connected';
           } else {
             status = 'not connected';
+          }
+
+          if (connection) {
+            connections.add(connection);
           }
 
           const icon = status === 'initialized' ? circleIcon : circleEmptyIcon;
@@ -327,7 +338,19 @@ class LSPPopup extends VDomRenderer<LSPStatus.Model> {
         );
       }
 
-      runningServers.push(<div key={key}>{documentsHtml}</div>);
+      const progress = [...connections].flatMap(workDoneProgress);
+      runningServers.push(
+        <div key={key}>
+          {documentsHtml}
+          {progress.length ? (
+            <div className={'lsp-server-progress'}>
+              {progress.map((p, i) => (
+                <div key={i}>{describeProgress(p)}</div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      );
     }
 
     const missingLanguages = this.model.missingLanguages.map((language, i) => {
@@ -477,6 +500,21 @@ export class LSPStatus extends VDomRenderer<LSPStatus.Model> {
     );
   }
 
+  /**
+   * Dispose the status item, its popup and its model, which stops listening
+   * to the connections.
+   */
+  dispose(): void {
+    if (this.isDisposed) {
+      return;
+    }
+    const model = this.model;
+    this._popup?.dispose();
+    this._popup = null;
+    super.dispose();
+    model?.dispose();
+  }
+
   handleClick = () => {
     if (this._popup) {
       this._popup.dispose();
@@ -588,6 +626,32 @@ function collectLanguages(virtualDocument: VirtualDocument): Set<string> {
   return new Set(
     [...documents].map(document => document.language.toLocaleLowerCase())
   );
+}
+
+/**
+ * Whether language servers are ready for documents with that status.
+ */
+function isReady(status: StatusCode): boolean {
+  return status === 'initialized' || status === 'initializedButSomeMissing';
+}
+
+/**
+ * Title of some work in progress, without the ellipsis many servers end it
+ * with, as we add our own where needed.
+ */
+function progressTitle(progress: IWorkDoneProgress): string {
+  return progress.title.replace(/\s*(\.\.\.|…)$/, '');
+}
+
+function describeProgress(progress: IWorkDoneProgress): string {
+  let description = progressTitle(progress);
+  if (progress.message) {
+    description += ': ' + progress.message;
+  }
+  if (progress.percentage !== undefined) {
+    description += ` (${progress.percentage}%)`;
+  }
+  return description;
 }
 
 type StatusMap = Record<StatusCode, string>;
@@ -857,12 +921,38 @@ export namespace LSPStatus {
       };
     }
 
+    /**
+     * Work the language servers of the current documents report to be in
+     * progress.
+     */
+    get workDoneProgress(): IWorkDoneProgress[] {
+      if (!this.adapter?.virtualDocument) {
+        return [];
+      }
+      const connections = new Set<ILSPConnection>();
+      for (const document of collectDocuments(this.adapter.virtualDocument)) {
+        const connection = this._connectionManager.connections.get(
+          document.uri
+        );
+        if (connection) {
+          connections.add(connection);
+        }
+      }
+      return [...connections].flatMap(workDoneProgress);
+    }
+
     get statusIcon(): LabIcon {
       if (!this.adapter) {
         return stopIcon;
       }
-      return iconByStatus[this.status.status].bindprops({
-        className: 'lsp-status-icon ' + classByStatus[this.status.status]
+      const status = this.status.status;
+      if (isReady(status) && this.workDoneProgress.length) {
+        return codeClockIcon.bindprops({
+          className: 'lsp-status-icon ' + classByStatus.initializing
+        });
+      }
+      return iconByStatus[status].bindprops({
+        className: 'lsp-status-icon ' + classByStatus[status]
       });
     }
 
@@ -870,7 +960,18 @@ export namespace LSPStatus {
       if (!this.adapter) {
         return this.trans.__('Not initialized');
       }
-      return this._shortMessageByStatus[this.status.status];
+      const status = this.status.status;
+      const progress = this.workDoneProgress;
+      if (isReady(status) && progress.length) {
+        return progress.length === 1
+          ? this.trans.__('%1…', progressTitle(progress[0]))
+          : this.trans.__(
+              '%1… (+%2)',
+              progressTitle(progress[0]),
+              progress.length - 1
+            );
+      }
+      return this._shortMessageByStatus[status];
     }
 
     get longMessage(): string {
@@ -922,6 +1023,9 @@ export namespace LSPStatus {
           [...unconnected].map(document => document.idPath).join(', ')
         );
       }
+      for (const progress of this.workDoneProgress) {
+        msg += '\n' + describeProgress(progress);
+      }
       return msg;
     }
 
@@ -940,26 +1044,48 @@ export namespace LSPStatus {
      * Note: it is ever only set once, as connectionManager is a singleton.
      */
     set connectionManager(connectionManager) {
+      // listening with this model as receiver, so that disposing it stops
+      // listening
       if (this._connectionManager != null) {
-        this._connectionManager.connected.disconnect(this._onChange);
-        this._connectionManager.initialized.connect(this._onChange);
-        this._connectionManager.disconnected.disconnect(this._onChange);
-        this._connectionManager.closed.disconnect(this._onChange);
-        this._connectionManager.documentsChanged.disconnect(this._onChange);
+        this._connectionManager.connected.disconnect(this._onChange, this);
+        this._connectionManager.initialized.disconnect(this._onChange, this);
+        this._connectionManager.disconnected.disconnect(this._onChange, this);
+        this._connectionManager.closed.disconnect(this._onChange, this);
+        this._connectionManager.documentsChanged.disconnect(
+          this._onChange,
+          this
+        );
       }
 
       if (connectionManager != null) {
-        connectionManager.connected.connect(this._onChange);
-        connectionManager.initialized.connect(this._onChange);
-        connectionManager.disconnected.connect(this._onChange);
-        connectionManager.closed.connect(this._onChange);
-        connectionManager.documentsChanged.connect(this._onChange);
+        connectionManager.connected.connect(this._onChange, this);
+        connectionManager.initialized.connect(this._onChange, this);
+        connectionManager.disconnected.connect(this._onChange, this);
+        connectionManager.closed.connect(this._onChange, this);
+        connectionManager.documentsChanged.connect(this._onChange, this);
       }
 
       this._connectionManager = connectionManager;
+      this._trackConnections();
     }
 
+    /**
+     * Listens to the progress of the connections we don't listen to yet.
+     */
+    private _trackConnections(): void {
+      for (const connection of this._connectionManager?.connections.values() ??
+        []) {
+        if (!this._trackedConnections.has(connection)) {
+          this._trackedConnections.add(connection);
+          workDoneProgressChanged(connection)?.connect(this._onChange, this);
+        }
+      }
+    }
+
+    private _trackedConnections = new WeakSet<ILSPConnection>();
+
     private _onChange = () => {
+      this._trackConnections();
       this.stateChanged.emit(void 0);
     };
   }
