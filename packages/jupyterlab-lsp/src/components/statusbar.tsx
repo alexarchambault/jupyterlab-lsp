@@ -356,7 +356,7 @@ class LSPPopup extends VDomRenderer<LSPStatus.Model> {
     const missingLanguages = this.model.missingLanguages.map((language, i) => {
       const isIgnored = this.model.isIgnoredLanguage(language);
       const specsForMissing = this.model.languageServerManager.getMatchingSpecs(
-        { language }
+        { language, documentPath: this.model.adapter?.virtualDocument?.path }
       );
       return (
         <div
@@ -720,14 +720,35 @@ export namespace LSPStatus {
       return this.languageServerManager.sessions;
     }
 
-    get supportedLanguages(): Set<string> {
-      const languages = new Set<string>();
-      for (let server of this.availableServers.values()) {
-        for (let language of server.spec.languages!) {
-          languages.add(language.toLocaleLowerCase());
-        }
-      }
-      return languages;
+    /**
+     * Whether a server is available for `language` in the current document:
+     * servers provided by kernels only are for the documents they handle.
+     */
+    private _hasServerFor(language: string): boolean {
+      return (
+        this.languageServerManager.getMatchingServers({
+          language,
+          documentPath: this.adapter?.virtualDocument?.path
+        }).length !== 0
+      );
+    }
+
+    /**
+     * Whether a server can handle the current document, for one of its
+     * languages, whatever the languages of the document.
+     */
+    private _isServerAvailable(
+      id: TLanguageServerId,
+      server: SCHEMA.LanguageServerSession
+    ): boolean {
+      return (server.spec.languages ?? []).some(language =>
+        this.languageServerManager
+          .getMatchingServers({
+            language,
+            documentPath: this.adapter?.virtualDocument?.path
+          })
+          .includes(id)
+      );
     }
 
     private _isServerRunning(
@@ -736,7 +757,8 @@ export namespace LSPStatus {
     ): boolean {
       for (const language of this.detectedLanguages) {
         const matchedServers = this.languageServerManager.getMatchingServers({
-          language
+          language,
+          documentPath: this.adapter?.virtualDocument?.path
         });
         // TODO server.status === "started" ?
         // TODO update once multiple servers are allowed
@@ -766,7 +788,8 @@ export namespace LSPStatus {
         let language = document.language.toLocaleLowerCase();
         let serverIds =
           this._connectionManager.languageServerManager.getMatchingServers({
-            language: document.language
+            language: document.language,
+            documentPath: document.path
           });
         if (serverIds.length === 0) {
           continue;
@@ -792,7 +815,11 @@ export namespace LSPStatus {
 
     get serversAvailableNotInUse(): Array<SCHEMA.LanguageServerSession> {
       return [...this.availableServers.entries()]
-        .filter(([id, server]) => !this._isServerRunning(id, server))
+        .filter(
+          ([id, server]) =>
+            this._isServerAvailable(id, server) &&
+            !this._isServerRunning(id, server)
+        )
         .map(([id, server]) => server);
     }
 
@@ -808,7 +835,7 @@ export namespace LSPStatus {
     get missingLanguages(): Array<string> {
       // TODO: false negative for r vs R?
       return [...this.detectedLanguages].filter(
-        language => !this.supportedLanguages.has(language.toLocaleLowerCase())
+        language => !this._hasServerFor(language)
       );
     }
 
@@ -851,7 +878,8 @@ export namespace LSPStatus {
         let connection = this._connectionManager.connections.get(uri);
         let serverIds =
           this._connectionManager.languageServerManager.getMatchingServers({
-            language: document.language
+            language: document.language,
+            documentPath: document.path
           });
 
         if (serverIds.length !== 0) {
@@ -885,7 +913,11 @@ export namespace LSPStatus {
       const missingLanguagesNotIgnored = this.missingLanguages.filter(
         language => !this.isIgnoredLanguage(language)
       );
-      if (this.languageServerManager.statusCode === 404) {
+      if (
+        this.languageServerManager.statusCode === 404 &&
+        documentsWithKnownServers.size === 0
+      ) {
+        // the server extension is missing, but kernels may provide servers
         status = 'noServerExtension';
       } else if (detectedDocuments.size === 0) {
         status = 'waiting';

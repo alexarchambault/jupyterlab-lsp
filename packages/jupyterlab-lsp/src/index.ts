@@ -51,6 +51,7 @@ import { RENAME_PLUGIN } from './features/rename';
 import { SIGNATURE_PLUGIN } from './features/signature';
 import { SYMBOL_PLUGIN } from './features/symbol';
 import { SYNTAX_HIGHLIGHTING_PLUGIN } from './features/syntax_highlighting';
+import { KERNEL_SERVERS_PLUGIN } from './kernel_servers';
 import { CODE_OVERRIDES_MANAGER } from './overrides';
 import { SettingsUIManager, SettingsSchemaManager } from './settings';
 import {
@@ -326,6 +327,7 @@ const plugins: JupyterFrontEndPlugin<any>[] = [
   CODE_OVERRIDES_MANAGER,
   NOTEBOOK_ADAPTER_PLUGIN,
   FILEEDITOR_ADAPTER_PLUGIN,
+  KERNEL_SERVERS_PLUGIN,
   WORK_DONE_PROGRESS_PLUGIN,
   plugin,
   ...DEFAULT_TRANSCLUSIONS,

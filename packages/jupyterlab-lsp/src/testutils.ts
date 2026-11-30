@@ -162,7 +162,8 @@ class MockDocumentConnectionManager extends DocumentConnectionManager {
       base: ''
     };
     const matchingServers = this.languageServerManager.getMatchingServers({
-      language
+      language,
+      documentPath: virtualDocument.path
     });
 
     const languageServerId =
