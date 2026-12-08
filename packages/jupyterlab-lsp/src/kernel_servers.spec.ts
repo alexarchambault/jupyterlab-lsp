@@ -1,3 +1,4 @@
+import { PageConfig } from '@jupyterlab/coreutils';
 import { Signal } from '@lumino/signaling';
 
 import {
@@ -17,7 +18,7 @@ class FakeComm {
   });
 }
 
-function fakeKernel(id: string, supportedFeatures: string[]) {
+function fakeKernel(id: string, supportedFeatures: string[], lsp?: object) {
   const comm = new FakeComm();
   return {
     id,
@@ -25,7 +26,8 @@ function fakeKernel(id: string, supportedFeatures: string[]) {
     status: 'idle',
     info: Promise.resolve({
       language_info: { name: 'scala', mimetype: 'text/x-scala' },
-      supported_features: supportedFeatures
+      supported_features: supportedFeatures,
+      lsp
     }),
     createComm: jest.fn(() => comm),
     statusChanged: new Signal<any, any>({}),
@@ -140,6 +142,78 @@ describe('KernelLanguageServerProvider', () => {
     ]);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe('KernelLanguageServerProvider document roots', () => {
+  const id = 'kernel-k1-0' as any;
+
+  async function provider(lsp: object, contexts = [] as any[]) {
+    const kernel = fakeKernel('k1', ['lsp'], lsp);
+    const result = new KernelLanguageServerProvider(
+      fakeTracker([fakeContext('a.ipynb', kernel), ...contexts]) as any
+    );
+    await flush();
+    return result;
+  }
+
+  const matches = (
+    provider: KernelLanguageServerProvider,
+    documentPath: string
+  ) => provider.matchesDocument(id, { documentPath } as any);
+
+  afterEach(() => {
+    PageConfig.setOption('rootUri', '');
+  });
+
+  it('matches files under document roots, opened via the symbolic link', async () => {
+    const p = await provider({ document_roots: ['/deps/', '/src', 'rel'] });
+    expect(matches(p, '.lsp_symlink/deps/a/A.java')).toBe(true);
+    expect(matches(p, '.lsp_symlink/src/B.scala')).toBe(true);
+    expect(matches(p, '.lsp_symlink/src2/B.scala')).toBe(false);
+    expect(matches(p, '.lsp_symlink/src')).toBe(false);
+    expect(matches(p, '.lsp_symlink/rel/C.scala')).toBe(false);
+    expect(matches(p, 'deps/a/A.java')).toBe(false);
+  });
+
+  it('matches files under document roots in the root directory', async () => {
+    PageConfig.setOption('rootUri', 'file:///home/user%20name');
+    const p = await provider({ document_roots: ['/home/user name/deps'] });
+    expect(matches(p, 'deps/a/A.java')).toBe(true);
+    expect(matches(p, '.lsp_symlink/home/user name/deps/A.java')).toBe(true);
+    expect(matches(p, 'deps2/A.java')).toBe(false);
+    expect(matches(p, 'RTC:deps/a/A.java')).toBe(false);
+  });
+
+  it('keeps notebooks under document roots for their own kernel', async () => {
+    PageConfig.setOption('rootUri', 'file:///home/user');
+    const p = await provider({ document_roots: ['/home/user'] }, [
+      fakeContext('b.ipynb', fakeKernel('k2', ['lsp']))
+    ]);
+    expect(matches(p, 'a.ipynb')).toBe(true);
+    expect(matches(p, 'b.ipynb')).toBe(false);
+    expect(matches(p, 'B.scala')).toBe(true);
+  });
+
+  it('adds the languages of documents under roots', async () => {
+    const specOf = async (lsp: object) =>
+      ((await (await provider(lsp)).fetch()).specs as any)[id];
+
+    expect(
+      (
+        await specOf({
+          document_roots: ['/deps'],
+          document_languages: ['java', 'scala', 'java', '', 1]
+        })
+      ).languages
+    ).toEqual(['scala', 'java']);
+    expect((await specOf({ document_languages: ['java'] })).languages).toEqual([
+      'scala'
+    ]);
+    expect(
+      (await specOf({ document_roots: 'deps', document_languages: ['java'] }))
+        .languages
+    ).toEqual(['scala']);
   });
 });
 

@@ -3,6 +3,7 @@ import {
   JupyterFrontEndPlugin
 } from '@jupyterlab/application';
 import { ISessionContext } from '@jupyterlab/apputils';
+import { PageConfig } from '@jupyterlab/coreutils';
 import {
   ILanguageServerManager,
   ILanguageServerProvider,
@@ -43,9 +44,21 @@ const COMM_LOST_KERNEL_STATUSES: Kernel.Status[] = [
   'dead'
 ];
 
+/**
+ * Directory JupyterLab opens files outside of its root directory from (see
+ * `NavigationFeature`): a symbolic link to `/` in the root directory.
+ */
+const LSP_SYMLINK = '.lsp_symlink';
+
 interface IKernelServer {
   kernel: Kernel.IKernelConnection;
   session: SCHEMA.LanguageServerSession;
+  /**
+   * Directories whose files (other than notebooks) the language server of the
+   * kernel handles too, like the sources of dependencies that definitions
+   * lead to: `lsp.document_roots` in `kernel_info_reply`.
+   */
+  documentRoots: string[];
 }
 
 /**
@@ -183,15 +196,13 @@ export class KernelLanguageServerProvider implements ILanguageServerProvider {
     if (!server || options.documentPath === undefined) {
       return false;
     }
+    // notebooks are only for the server of their own kernel
     for (const context of this._contexts) {
-      if (
-        context.path === options.documentPath &&
-        context.session?.kernel?.id === server.kernel.id
-      ) {
-        return true;
+      if (context.path === options.documentPath) {
+        return context.session?.kernel?.id === server.kernel.id;
       }
     }
-    return false;
+    return isUnderRoots(options.documentPath, server.documentRoots);
   }
 
   private _track(context: ISessionContext): void {
@@ -254,7 +265,16 @@ export class KernelLanguageServerProvider implements ILanguageServerProvider {
       }
       const generation = this._generations.get(kernel.id) ?? 0;
       const id = `kernel-${kernel.id}-${generation}` as TLanguageServerId;
-      servers.set(id, { kernel, session: serverSession(kernel, info) });
+      const documentRoots = kernelDocumentRoots(info);
+      // languages of documents under roots are only for kernels with roots
+      const documentLanguages = documentRoots.length
+        ? kernelDocumentLanguages(info)
+        : [];
+      servers.set(id, {
+        kernel,
+        session: serverSession(kernel, info, documentLanguages),
+        documentRoots
+      });
     }
 
     const changed =
@@ -277,11 +297,100 @@ export class KernelLanguageServerProvider implements ILanguageServerProvider {
   private _sessionsChanged = new Signal<ILanguageServerProvider, void>(this);
 }
 
+/**
+ * `lsp` of a `kernel_info_reply`, not part of the Jupyter protocol
+ */
+interface IKernelLspInfo {
+  /**
+   * Directories whose files (other than notebooks) the language server of the
+   * kernel handles too
+   */
+  document_roots?: unknown;
+  /**
+   * Languages of the files under `document_roots`, like `java` for the
+   * sources of dependencies of a Scala kernel
+   */
+  document_languages?: unknown;
+}
+
+function kernelLspInfo(info: KernelMessage.IInfoReply): IKernelLspInfo {
+  return (info as { lsp?: IKernelLspInfo }).lsp ?? {};
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((elem): elem is string => typeof elem === 'string')
+    : [];
+}
+
+/**
+ * `lsp.document_roots` of a `kernel_info_reply`, absolute paths without
+ * trailing slashes; only POSIX paths are supported, others are ignored
+ */
+function kernelDocumentRoots(info: KernelMessage.IInfoReply): string[] {
+  return stringArray(kernelLspInfo(info).document_roots)
+    .filter(root => root.startsWith('/'))
+    .map(root => root.replace(/\/+$/, ''));
+}
+
+/**
+ * `lsp.document_languages` of a `kernel_info_reply`
+ */
+function kernelDocumentLanguages(info: KernelMessage.IInfoReply): string[] {
+  return stringArray(kernelLspInfo(info).document_languages).filter(
+    language => language.length
+  );
+}
+
+/**
+ * Absolute path of a document, given by its path relative to the root
+ * directory of JupyterLab: files outside of this directory are opened via
+ * `LSP_SYMLINK`, those in it are resolved against the root URI given by the
+ * server extension, if any
+ */
+function absoluteDocumentPath(documentPath: string): string | null {
+  const prefix = LSP_SYMLINK + '/';
+  if (documentPath.startsWith(prefix)) {
+    return '/' + documentPath.slice(prefix.length);
+  }
+  // paths on other drives than the local one, like `RTC:`, have no file
+  if (/^[^/]*:/.test(documentPath)) {
+    return null;
+  }
+  const rootUri = PageConfig.getOption('rootUri');
+  const filePrefix = 'file://';
+  if (!rootUri.startsWith(filePrefix + '/')) {
+    return null;
+  }
+  const rootPath = decodeURIComponent(rootUri.slice(filePrefix.length));
+  return rootPath.replace(/\/+$/, '') + '/' + documentPath.replace(/^\/+/, '');
+}
+
+/**
+ * Whether a document, given by its path relative to the root directory of
+ * JupyterLab, is a file under one of `roots`
+ */
+function isUnderRoots(documentPath: string, roots: string[]): boolean {
+  if (!roots.length) {
+    return false;
+  }
+  const path = absoluteDocumentPath(documentPath);
+  return path !== null && roots.some(root => path.startsWith(root + '/'));
+}
+
 function serverSession(
   kernel: Kernel.IKernelConnection,
-  info: KernelMessage.IInfoReply
+  info: KernelMessage.IInfoReply,
+  documentLanguages: string[]
 ): SCHEMA.LanguageServerSession {
   const { name, mimetype } = info.language_info;
+  const languages: [string, ...string[]] = [
+    name,
+    ...documentLanguages.filter(
+      (language, idx) =>
+        language !== name && documentLanguages.indexOf(language) === idx
+    )
+  ];
   return {
     handler_count: 1,
     last_handler_message_at: null,
@@ -289,7 +398,7 @@ function serverSession(
     status: 'started',
     spec: {
       display_name: `${kernel.name} kernel`,
-      languages: [name],
+      languages,
       mime_types: mimetype ? [mimetype] : undefined,
       requires_documents_on_disk: false,
       version: 2
